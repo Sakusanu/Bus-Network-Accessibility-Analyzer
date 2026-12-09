@@ -10,7 +10,8 @@
   let analysis = null;
   let map = null;
   let AMapRef = null;
-  let satelliteLayer = null;
+  let satelliteBaseLayer = null;
+  let satelliteRoadLayer = null;
   let defaultMapLayer = null;
   let isSatelliteMap = false;
   let worker = null;
@@ -1177,13 +1178,17 @@
 
         // Use the official AMap standard layer, matching the 0.1.4 default map.
         // Do not construct a generic TileLayer(): it is not the standard base layer.
-        // Satellite mode intentionally uses imagery only; the RoadNet overlay was
-        // visually too strong and caused road/label clutter on top of the imagery.
+        // Satellite mode uses the official combination:
+        //   TileLayer.Satellite (bottom) + TileLayer.RoadNet (top, opacity 0.70).
+        // RoadNet only needs to be created once; it is applied through setLayers().
         defaultMapLayer = typeof AMap.createDefaultLayer === 'function'
           ? AMap.createDefaultLayer({ visible: true, opacity: 1 })
           : null;
-        satelliteLayer = typeof AMap.TileLayer?.Satellite === 'function'
+        satelliteBaseLayer = typeof AMap.TileLayer?.Satellite === 'function'
           ? new AMap.TileLayer.Satellite({ visible: true, opacity: 1 })
+          : null;
+        satelliteRoadLayer = typeof AMap.TileLayer?.RoadNet === 'function'
+          ? new AMap.TileLayer.RoadNet({ visible: true, opacity: 0.70 })
           : null;
         const mapOptions = {
           viewMode: '2D',
@@ -1201,7 +1206,7 @@
         if (defaultMapLayer) mapOptions.layers = [defaultMapLayer];
         map = new AMap.Map('map', mapOptions);
         isSatelliteMap = false;
-        const canSwitchBaseMap = Boolean(defaultMapLayer && satelliteLayer);
+        const canSwitchBaseMap = Boolean(defaultMapLayer && satelliteBaseLayer);
         $('mapLayerSwitch').disabled = !canSwitchBaseMap;
         $('mapLayerSwitch').textContent = canSwitchBaseMap ? '切换卫星底图' : '卫星底图不可用';
         $('baseMapCurrentLabel').textContent = canSwitchBaseMap
@@ -1384,21 +1389,33 @@
 
 
   function toggleBaseMap() {
-    if (!map || !AMapRef || !defaultMapLayer || !satelliteLayer) return;
+    if (!map || !AMapRef || !defaultMapLayer || !satelliteBaseLayer) return;
     try {
       if (isSatelliteMap) {
         // Restore the exact AMap standard base layer used by the initial view.
+        // setLayers() replaces the previous layer stack; no map.add() calls needed.
         map.setLayers([defaultMapLayer]);
         map.setMapStyle('amap://styles/normal');
         isSatelliteMap = false;
         $('mapLayerSwitch').textContent = '切换卫星底图';
         $('baseMapCurrentLabel').textContent = '当前：公交地图';
       } else {
-        // Pure satellite imagery: intentionally omit TileLayer.RoadNet.
-        map.setLayers([satelliteLayer]);
+        // Official satellite combination: imagery on the bottom, RoadNet on top.
+        // The RoadNet layer is created once (here as a fallback if the JSAPI
+        // variant only exposes it lazily) and reused on every subsequent switch.
+        if (!satelliteRoadLayer && typeof AMapRef.TileLayer?.RoadNet === 'function') {
+          satelliteRoadLayer = new AMapRef.TileLayer.RoadNet({ visible: true, opacity: 0.70 });
+        }
+        // Pass both layers in a single setLayers() call so the layer stack is
+        // replaced rather than appended; this avoids duplicated road layers.
+        map.setLayers(satelliteRoadLayer
+          ? [satelliteBaseLayer, satelliteRoadLayer]
+          : [satelliteBaseLayer]);
         isSatelliteMap = true;
         $('mapLayerSwitch').textContent = '切换公交地图';
-        $('baseMapCurrentLabel').textContent = '当前：卫星底图（无额外路网叠加）';
+        $('baseMapCurrentLabel').textContent = satelliteRoadLayer
+          ? '当前：卫星底图（影像 + 路网标注）'
+          : '当前：卫星底图（当前 JSAPI 不支持路网叠加）';
       }
       $('mapLayerSwitch').setAttribute('aria-pressed', String(isSatelliteMap));
     } catch (error) {
