@@ -11,8 +11,7 @@
   let map = null;
   let AMapRef = null;
   let satelliteLayer = null;
-  let roadNetLayer = null;
-  let normalLayer = null;
+  let defaultMapLayer = null;
   let isSatelliteMap = false;
   let worker = null;
   let requestCounter = 0;
@@ -1176,12 +1175,17 @@
           throw new Error('地图容器尺寸异常（宽或高小于 10 像素）。请检查页面缩放或窗口布局后重试。');
         }
 
-        // Start with the familiar AMap standard transit/road map. Satellite imagery
-        // is optional and is only enabled after the user presses the sidebar button.
-        normalLayer = typeof AMap.TileLayer === 'function' ? new AMap.TileLayer() : null;
-        satelliteLayer = typeof AMap.TileLayer?.Satellite === 'function' ? new AMap.TileLayer.Satellite() : null;
-        roadNetLayer = typeof AMap.TileLayer?.RoadNet === 'function' ? new AMap.TileLayer.RoadNet() : null;
-        map = new AMap.Map('map', {
+        // Use the official AMap standard layer, matching the 0.1.4 default map.
+        // Do not construct a generic TileLayer(): it is not the standard base layer.
+        // Satellite mode intentionally uses imagery only; the RoadNet overlay was
+        // visually too strong and caused road/label clutter on top of the imagery.
+        defaultMapLayer = typeof AMap.createDefaultLayer === 'function'
+          ? AMap.createDefaultLayer({ visible: true, opacity: 1 })
+          : null;
+        satelliteLayer = typeof AMap.TileLayer?.Satellite === 'function'
+          ? new AMap.TileLayer.Satellite({ visible: true, opacity: 1 })
+          : null;
+        const mapOptions = {
           viewMode: '2D',
           zoom: 13,
           center: [114.50, 37.07],
@@ -1190,12 +1194,19 @@
           pitchEnable: false,
           doubleClickZoom: true,
           features: ['bg', 'road', 'point'],
-          layers: normalLayer ? [normalLayer] : undefined
-        });
+          mapStyle: 'amap://styles/normal'
+        };
+        // When createDefaultLayer is available, specify exactly one standard
+        // layer so the same layer can be restored after leaving satellite mode.
+        if (defaultMapLayer) mapOptions.layers = [defaultMapLayer];
+        map = new AMap.Map('map', mapOptions);
         isSatelliteMap = false;
-        $('mapLayerSwitch').disabled = !satelliteLayer;
-        $('mapLayerSwitch').textContent = satelliteLayer ? '切换卫星底图' : '卫星底图不可用';
-        $('baseMapCurrentLabel').textContent = satelliteLayer ? '当前：公交地图' : '当前：公交地图（卫星底图不可用）';
+        const canSwitchBaseMap = Boolean(defaultMapLayer && satelliteLayer);
+        $('mapLayerSwitch').disabled = !canSwitchBaseMap;
+        $('mapLayerSwitch').textContent = canSwitchBaseMap ? '切换卫星底图' : '卫星底图不可用';
+        $('baseMapCurrentLabel').textContent = canSwitchBaseMap
+          ? '当前：公交地图'
+          : '当前：公交地图（当前 JSAPI 不支持图层切换）';
         $('mapLayerSwitch').setAttribute('aria-pressed', 'false');
 
         let completed = false;
@@ -1373,20 +1384,21 @@
 
 
   function toggleBaseMap() {
-    if (!map || !AMapRef || !satelliteLayer) return;
+    if (!map || !AMapRef || !defaultMapLayer || !satelliteLayer) return;
     try {
       if (isSatelliteMap) {
-        // Restore the same standard map layer used at initialisation.
-        map.setLayers(normalLayer ? [normalLayer] : []);
+        // Restore the exact AMap standard base layer used by the initial view.
+        map.setLayers([defaultMapLayer]);
+        map.setMapStyle('amap://styles/normal');
         isSatelliteMap = false;
         $('mapLayerSwitch').textContent = '切换卫星底图';
         $('baseMapCurrentLabel').textContent = '当前：公交地图';
       } else {
-        const layers = roadNetLayer ? [satelliteLayer, roadNetLayer] : [satelliteLayer];
-        map.setLayers(layers);
+        // Pure satellite imagery: intentionally omit TileLayer.RoadNet.
+        map.setLayers([satelliteLayer]);
         isSatelliteMap = true;
         $('mapLayerSwitch').textContent = '切换公交地图';
-        $('baseMapCurrentLabel').textContent = '当前：卫星底图';
+        $('baseMapCurrentLabel').textContent = '当前：卫星底图（无额外路网叠加）';
       }
       $('mapLayerSwitch').setAttribute('aria-pressed', String(isSatelliteMap));
     } catch (error) {
