@@ -10,6 +10,9 @@
   let analysis = null;
   let map = null;
   let AMapRef = null;
+  let satelliteLayer = null;
+  let roadNetLayer = null;
+  let isSatelliteMap = true;
   let worker = null;
   let requestCounter = 0;
   let pendingAggregate = null;
@@ -138,7 +141,8 @@
     worker.postMessage({
       type: 'aggregate', requestId, lines: serializable, typeFilter: serviceFilter,
       stationFitEnabled: $('fitStations').checked,
-      stationFitDistanceMeters: Number($('stationFitDistance').value) || 100
+      stationFitDistanceMeters: Number($('stationFitDistance').value) || 100,
+      coverageFitEnabled: $('fitCoverageStations').checked && $('fitStations').checked
     });
   }
 
@@ -159,6 +163,7 @@
     $('waypointCount').textContent = formatNumber(countWaypoints());
     $('dataState').textContent = lines.length ? '数据已就绪' : '等待导入';
     $('linePageLabel').textContent = lines.length + ' 条线路';
+    $('clearLinesBtn').disabled = lines.length === 0;
     setMapStatus(`${lines.length} 条线路 · ${analysis ? analysis.stations.length : 0} 个分析站点`);
     updateServiceTypeFilter();
   }
@@ -274,6 +279,8 @@
     $('fitStations').checked = config.stationFitEnabled === true;
     $('stationFitDistance').value = String(Math.max(1, Math.min(5000, Number(config.stationFitDistanceMeters) || 100)));
     $('stationFitDistance').disabled = !$('fitStations').checked;
+    $('fitCoverageStations').checked = config.stationFitEnabled === true && config.coverageFitEnabled === true;
+    $('fitCoverageStations').disabled = !$('fitStations').checked;
     $('enableStationInfo').checked = config.stationInfoEnabled !== false;
     if (config.radiusMeters) {
       currentRadius = Math.max(1, Math.min(10000, Number(config.radiusMeters) || 500));
@@ -281,8 +288,8 @@
     }
     if (config.gridSize) $('gridSizeInput').value = String(Number(config.gridSize) || 50);
     if (config.showCoverage !== undefined) $('showCoverage').checked = config.showCoverage !== false;
-    if (config.showLines !== undefined) $('showLines').checked = config.showLines === true;
-    if (config.showStations !== undefined) $('showStations').checked = config.showStations === true;
+    if (config.showLines !== undefined) $('showLines').checked = config.showLines !== false;
+    if (config.showStations !== undefined) $('showStations').checked = config.showStations !== false;
     if (config.showDistrict !== undefined) $('showDistrict').checked = config.showDistrict !== false;
     activeHailEditor = null;
   }
@@ -291,6 +298,7 @@
     return {
       stationFitEnabled: $('fitStations').checked,
       stationFitDistanceMeters: Number($('stationFitDistance').value) || 100,
+      coverageFitEnabled: $('fitCoverageStations').checked && $('fitStations').checked,
       stationInfoEnabled: $('enableStationInfo').checked,
       showCoverage: $('showCoverage').checked,
       showLines: $('showLines').checked,
@@ -728,6 +736,7 @@
     ctx.setTransform(canvasDpr, 0, 0, canvasDpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
     if (!$('showCoverage').checked) return;
+    const coverageStations = analysis.coverageStations || analysis.stations;
     const mctx = coverageMask.getContext('2d');
     mctx.setTransform(canvasDpr, 0, 0, canvasDpr, 0, 0);
     // Reuse one off-screen mask for all four priority levels to keep memory use low.
@@ -737,7 +746,7 @@
       mctx.clearRect(0, 0, width, height);
       mctx.fillStyle = '#fff'; mctx.strokeStyle = '#fff';
       mctx.beginPath();
-      for (const station of analysis.stations) {
+      for (const station of coverageStations) {
         if (station.class !== cls) continue;
         const p = pixel(station.lng, station.lat);
         if (!p) continue;
@@ -960,7 +969,7 @@
         rings: district.rings,
         radius: currentRadius,
         gridSize: Number($('gridSizeInput').value) || 50,
-        stations: analysis.stations.map(s => ({ lng: s.lng, lat: s.lat, class: s.class })),
+        stations: (analysis.coverageStations || analysis.stations).map(s => ({ lng: s.lng, lat: s.lat, class: s.class })),
         hails: analysis.hailFeatures.map(h => ({ points: h.points, class: h.class }))
       }
     });
@@ -1016,6 +1025,7 @@
   }
 
   function searchDistrict() {
+    $('stationInfoSection').hidden = true;
     const name = $('districtInput').value.trim();
     if (!name) return showToast('行政区划查询', '请输入行政区域名称。', true);
     if (!map || !AMapRef) return showToast('地图未加载', '请先设置高德地图 Key 并加载地图。', true);
@@ -1165,6 +1175,8 @@
           throw new Error('地图容器尺寸异常（宽或高小于 10 像素）。请检查页面缩放或窗口布局后重试。');
         }
 
+        satelliteLayer = typeof AMap.TileLayer?.Satellite === 'function' ? new AMap.TileLayer.Satellite() : null;
+        roadNetLayer = typeof AMap.TileLayer?.RoadNet === 'function' ? new AMap.TileLayer.RoadNet() : null;
         map = new AMap.Map('map', {
           viewMode: '2D',
           zoom: 13,
@@ -1174,8 +1186,12 @@
           pitchEnable: false,
           doubleClickZoom: true,
           features: ['bg', 'road', 'point'],
-          mapStyle: 'amap://styles/normal'
+          layers: satelliteLayer ? (roadNetLayer ? [satelliteLayer, roadNetLayer] : [satelliteLayer]) : undefined
         });
+        isSatelliteMap = !!satelliteLayer;
+        $('mapLayerSwitch').disabled = !satelliteLayer;
+        $('mapLayerSwitch').textContent = isSatelliteMap ? '切换普通地图' : '卫星地图不可用';
+        $('mapLayerSwitch').setAttribute('aria-pressed', String(isSatelliteMap));
 
         let completed = false;
         const completeTimer = window.setTimeout(() => {
@@ -1285,12 +1301,21 @@
     $('exportCompatibleNetworkBtn').addEventListener('click', exportCompatibleNetwork);
     $('exportGeojsonBtn').addEventListener('click', exportGeoJSON);
     $('clearLinesBtn').addEventListener('click', () => {
-      if (!lines.length || !confirm('确定清空当前线网吗？此操作不会影响已导出的文件。')) return;
+      if (!lines.length) return;
+      const count = lines.length;
+      if (!confirm(`即将从地图和当前工程中删除全部 ${count} 条线路及其班次、招手即停配置。此操作无法撤销，确定继续吗？`)) return;
       lines = []; lineFingerprints = new Set(); analysis = null; linePage = 0; selectedStationId = null; activeHailEditor = null; hasAutoFittedNetwork = false;
       if (selectedStationMarker) selectedStationMarker.setMap(null);
+      selectedStationMarker = null;
+      $('stationInfoSection').hidden = true;
+      $('lineSearch').value = '';
       $('projectName').textContent = '未命名工程';
       recalculate();
       $('districtStats').innerHTML = '<div class="empty-note">线路已清空。</div>';
+      if (routeCanvas) routeCanvas.getContext('2d').clearRect(0, 0, routeCanvas.width, routeCanvas.height);
+      if (coverageCanvas) coverageCanvas.getContext('2d').clearRect(0, 0, coverageCanvas.width, coverageCanvas.height);
+      if (pointCanvas) pointCanvas.getContext('2d').clearRect(0, 0, pointCanvas.width, pointCanvas.height);
+      showToast('地图线路已清空', `已删除 ${count} 条线路。`);
     });
     $('applyRadiusBtn').addEventListener('click', applyRadius);
     $('radiusInput').addEventListener('keydown', event => { if (event.key === 'Enter') applyRadius(); });
@@ -1299,8 +1324,11 @@
     $('showStations').addEventListener('change', drawAll);
     $('fitStations').addEventListener('change', () => {
       $('stationFitDistance').disabled = !$('fitStations').checked;
+      $('fitCoverageStations').disabled = !$('fitStations').checked;
+      if (!$('fitStations').checked) $('fitCoverageStations').checked = false;
       requestAggregate();
     });
+    $('fitCoverageStations').addEventListener('change', requestAggregate);
     $('stationFitDistance').addEventListener('change', () => {
       const value = Number($('stationFitDistance').value);
       if (!Number.isFinite(value) || value < 1 || value > 5000) {
@@ -1322,8 +1350,10 @@
     });
     $('serviceTypeFilter').addEventListener('change', event => { serviceFilter = event.target.value; requestAggregate(); });
     $('searchDistrictBtn').addEventListener('click', searchDistrict);
+    $('districtInput').addEventListener('focus', () => { $('stationInfoSection').hidden = true; });
     $('districtInput').addEventListener('keydown', event => { if (event.key === 'Enter') searchDistrict(); });
     $('gridSizeInput').addEventListener('change', scheduleCoverageAnalysis);
+    $('mapLayerSwitch').addEventListener('click', toggleBaseMap);
     $('lineSearch').addEventListener('input', () => { linePage = 0; renderLineList(); });
     $('prevLinePage').addEventListener('click', () => { linePage--; renderLineList(); });
     $('nextLinePage').addEventListener('click', () => { linePage++; renderLineList(); });
@@ -1334,6 +1364,27 @@
     });
     window.addEventListener('resize', resizeCanvases);
     setupLineListEvents();
+  }
+
+
+  function toggleBaseMap() {
+    if (!map || !AMapRef || !satelliteLayer) return;
+    try {
+      if (isSatelliteMap) {
+        const normalLayer = new AMapRef.TileLayer();
+        map.setLayers([normalLayer]);
+        isSatelliteMap = false;
+        $('mapLayerSwitch').textContent = '切换卫星地图';
+      } else {
+        const layers = roadNetLayer ? [satelliteLayer, roadNetLayer] : [satelliteLayer];
+        map.setLayers(layers);
+        isSatelliteMap = true;
+        $('mapLayerSwitch').textContent = '切换普通地图';
+      }
+      $('mapLayerSwitch').setAttribute('aria-pressed', String(isSatelliteMap));
+    } catch (error) {
+      showToast('底图切换失败', String(error && error.message || error), true);
+    }
   }
 
   function applyRadius() {

@@ -6,6 +6,12 @@ self.onmessage = function (event) {
   try {
     if (msg.type === 'aggregate') {
       const result = aggregateNetwork(msg.lines || [], msg.typeFilter || '*', msg.stationFitEnabled === true, msg.stationFitDistanceMeters);
+      if (msg.stationFitEnabled === true && msg.coverageFitEnabled !== true) {
+        const rawResult = aggregateNetwork(msg.lines || [], msg.typeFilter || '*', false, msg.stationFitDistanceMeters);
+        result.coverageStations = rawResult.stations;
+      } else {
+        result.coverageStations = result.stations;
+      }
       self.postMessage({ type: 'aggregate-result', requestId: msg.requestId, result });
     } else if (msg.type === 'coverage') {
       const result = calculateDistrictCoverage(msg.payload || {});

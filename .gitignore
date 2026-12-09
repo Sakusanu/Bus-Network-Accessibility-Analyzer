@@ -1,0 +1,15 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local runtime / secrets
+*.log
+*.tmp
+.env
+.env.*
+
+# Local test output
+playwright-report/
+test-results/
