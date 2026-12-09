@@ -12,7 +12,8 @@
   let AMapRef = null;
   let satelliteLayer = null;
   let roadNetLayer = null;
-  let isSatelliteMap = true;
+  let normalLayer = null;
+  let isSatelliteMap = false;
   let worker = null;
   let requestCounter = 0;
   let pendingAggregate = null;
@@ -1175,6 +1176,9 @@
           throw new Error('地图容器尺寸异常（宽或高小于 10 像素）。请检查页面缩放或窗口布局后重试。');
         }
 
+        // Start with the familiar AMap standard transit/road map. Satellite imagery
+        // is optional and is only enabled after the user presses the sidebar button.
+        normalLayer = typeof AMap.TileLayer === 'function' ? new AMap.TileLayer() : null;
         satelliteLayer = typeof AMap.TileLayer?.Satellite === 'function' ? new AMap.TileLayer.Satellite() : null;
         roadNetLayer = typeof AMap.TileLayer?.RoadNet === 'function' ? new AMap.TileLayer.RoadNet() : null;
         map = new AMap.Map('map', {
@@ -1186,12 +1190,13 @@
           pitchEnable: false,
           doubleClickZoom: true,
           features: ['bg', 'road', 'point'],
-          layers: satelliteLayer ? (roadNetLayer ? [satelliteLayer, roadNetLayer] : [satelliteLayer]) : undefined
+          layers: normalLayer ? [normalLayer] : undefined
         });
-        isSatelliteMap = !!satelliteLayer;
+        isSatelliteMap = false;
         $('mapLayerSwitch').disabled = !satelliteLayer;
-        $('mapLayerSwitch').textContent = isSatelliteMap ? '切换普通地图' : '卫星地图不可用';
-        $('mapLayerSwitch').setAttribute('aria-pressed', String(isSatelliteMap));
+        $('mapLayerSwitch').textContent = satelliteLayer ? '切换卫星底图' : '卫星底图不可用';
+        $('baseMapCurrentLabel').textContent = satelliteLayer ? '当前：公交地图' : '当前：公交地图（卫星底图不可用）';
+        $('mapLayerSwitch').setAttribute('aria-pressed', 'false');
 
         let completed = false;
         const completeTimer = window.setTimeout(() => {
@@ -1371,15 +1376,17 @@
     if (!map || !AMapRef || !satelliteLayer) return;
     try {
       if (isSatelliteMap) {
-        const normalLayer = new AMapRef.TileLayer();
-        map.setLayers([normalLayer]);
+        // Restore the same standard map layer used at initialisation.
+        map.setLayers(normalLayer ? [normalLayer] : []);
         isSatelliteMap = false;
-        $('mapLayerSwitch').textContent = '切换卫星地图';
+        $('mapLayerSwitch').textContent = '切换卫星底图';
+        $('baseMapCurrentLabel').textContent = '当前：公交地图';
       } else {
         const layers = roadNetLayer ? [satelliteLayer, roadNetLayer] : [satelliteLayer];
         map.setLayers(layers);
         isSatelliteMap = true;
-        $('mapLayerSwitch').textContent = '切换普通地图';
+        $('mapLayerSwitch').textContent = '切换公交地图';
+        $('baseMapCurrentLabel').textContent = '当前：卫星底图';
       }
       $('mapLayerSwitch').setAttribute('aria-pressed', String(isSatelliteMap));
     } catch (error) {
