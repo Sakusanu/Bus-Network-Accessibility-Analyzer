@@ -799,16 +799,35 @@
     }
     mctx.globalCompositeOperation = 'source-over';
     ctx.globalCompositeOperation = 'source-over';
-    if ($('lowDensityOverlap').checked) drawLowDensityOverlap(ctx, coverageStations, width, height);
+    drawLowDensityOverlap(ctx, coverageStations, width, height, $('lowDensityOverlap').checked);
   }
 
-  function drawLowDensityOverlap(ctx, stations, width, height) {
-    // Rasterize only intersecting low/medium-density station circles. Each pixel
-    // accumulates unique line-direction contributors, not raw station totals.
+  function drawLowDensityOverlap(ctx, stations, width, height, includeStationOverlap) {
+    // Accumulate unique line-direction contributors for both station circles and
+    // hail-and-ride buffers. Hail segments are continuous coverage geometries;
+    // opposite directions therefore combine anywhere their buffers overlap.
     const step = 3;
     const cells = new Map();
     const redCells = new Set();
-    for (const station of stations) {
+    const cellFor = (gx, gy) => {
+      const key = gx + ':' + gy;
+      let cell = cells.get(key);
+      if (!cell) {
+        cell = { x: gx * step, y: gy * step, geometryCount: 0, contributors: new Map() };
+        cells.set(key, cell);
+      }
+      return cell;
+    };
+    const addContributor = (cell, item) => {
+      if (!item) return;
+      const key = String(item.lineId) + ':' + String(item.direction);
+      if (!cell.contributors.has(key)) cell.contributors.set(key, item);
+    };
+
+    // Station-circle overlap is controlled by the optional low-density setting.
+    // Hail-and-ride overlap below is always evaluated because it is part of the
+    // base coverage model, not an optional station-overlap visualization.
+    if (includeStationOverlap) for (const station of stations) {
       const p = pixel(station.lng, station.lat);
       if (!p) continue;
       const r = radiusPixels(station.lat);
@@ -817,32 +836,65 @@
       for (let gy=y0; gy<=y1; gy++) for (let gx=x0; gx<=x1; gx++) {
         const cx=(gx+0.5)*step, cy=(gy+0.5)*step;
         if ((cx-p.x)*(cx-p.x)+(cy-p.y)*(cy-p.y)>r*r) continue;
-        const key=gx+':'+gy;
-        if (station.class===3) { redCells.add(key); continue; }
+        if (station.class===3) { redCells.add(gx+':'+gy); continue; }
         if (station.class>2) continue;
-        let cell=cells.get(key);
-        if (!cell) { cell={x:gx*step,y:gy*step,count:0,contributors:new Map()}; cells.set(key,cell); }
-        cell.count++;
-        for (const item of (station.contributors||[])) cell.contributors.set(item.lineId+':'+item.direction,item);
+        const cell=cellFor(gx,gy);
+        cell.geometryCount++;
+        for (const item of (station.contributors||[])) addContributor(cell,item);
       }
     }
+
+    // Continuous hail-and-ride buffers. Rasterize each segment's capsule into
+    // the same cells so up/down directions and different lines are merged locally.
+    for (const feature of (analysis.hailFeatures || [])) {
+      const points = feature.points || [];
+      if (points.length < 2) continue;
+      const contributor = feature.contributor;
+      const isRed = feature.class === 3;
+      if (feature.class > 3) continue;
+      for (let i=1; i<points.length; i++) {
+        const a=pixel(points[i-1][0],points[i-1][1]);
+        const b=pixel(points[i][0],points[i][1]);
+        if (!a || !b) continue;
+        const r=Math.max(radiusPixels(points[i-1][1]),radiusPixels(points[i][1]));
+        const minX=Math.max(0,Math.floor((Math.min(a.x,b.x)-r)/step));
+        const maxX=Math.min(Math.ceil(width/step),Math.ceil((Math.max(a.x,b.x)+r)/step));
+        const minY=Math.max(0,Math.floor((Math.min(a.y,b.y)-r)/step));
+        const maxY=Math.min(Math.ceil(height/step),Math.ceil((Math.max(a.y,b.y)+r)/step));
+        const dx=b.x-a.x, dy=b.y-a.y, len2=dx*dx+dy*dy;
+        for (let gy=minY; gy<=maxY; gy++) for (let gx=minX; gx<=maxX; gx++) {
+          const cx=(gx+0.5)*step, cy=(gy+0.5)*step;
+          let t=len2 ? ((cx-a.x)*dx+(cy-a.y)*dy)/len2 : 0;
+          t=Math.max(0,Math.min(1,t));
+          const ex=cx-(a.x+t*dx), ey=cy-(a.y+t*dy);
+          if (ex*ex+ey*ey>r*r) continue;
+          const key=gx+':'+gy;
+          if (isRed) { redCells.add(key); continue; }
+          const cell=cellFor(gx,gy);
+          cell.geometryCount++;
+          addContributor(cell,contributor);
+        }
+      }
+    }
+
     const overlaps=[];
     for (const [key,cell] of cells) {
-      if (cell.count<2 || redCells.has(key)) continue;
+      if (cell.geometryCount<2 || redCells.has(key) || cell.contributors.size<2) continue;
       let total=0, known=0;
       for (const item of cell.contributors.values()) if (item.known) { total+=Number(item.value)||0; known++; }
-      const cls=!known?0:(total<=10?1:total<=30?2:3);
+      // Two directions each carrying 15 trips form the same 30-trip high
+      // bidirectional corridor represented by the red station-level result.
+      const cls=!known?0:(total>=30?3:total<=10?1:2);
       overlaps.push({...cell,cls});
     }
     if (!overlaps.length) return;
     ctx.save();
-    // Remove the original low/medium colors within overlap cells before repainting.
     ctx.globalCompositeOperation='destination-out'; ctx.globalAlpha=1; ctx.fillStyle='#000';
-    for (const c of overlaps) ctx.fillRect(c.x,c.y,step+0.5,step+0.5);
+    for (const c of overlaps) ctx.fillRect(c.x,c.y,step+1,step+1);
     ctx.globalCompositeOperation='source-over'; ctx.globalAlpha=OPACITY;
     for (const cls of [0,1,2,3]) {
       ctx.fillStyle=COLORS[cls];
-      for (const c of overlaps) if (c.cls===cls) ctx.fillRect(c.x,c.y,step+0.5,step+0.5);
+      for (const c of overlaps) if (c.cls===cls) ctx.fillRect(c.x,c.y,step+1,step+1);
     }
     ctx.restore();
   }

@@ -239,6 +239,15 @@ function aggregateNetwork(lines, typeFilter, stationFitEnabled, stationFitDistan
             points: path,
             class: classify(frequency.value, frequency.known),
             frequency: frequency.display,
+            contributor: {
+              lineId: String(line.id || li),
+              lineName: String(lineFile.lineName || '未命名线路'),
+              direction: direction === 'up' ? '上行' : '下行',
+              known: frequency.known,
+              value: frequency.value,
+              approximate: frequency.approximate,
+              display: frequency.display,
+            },
           });
         }
       }
