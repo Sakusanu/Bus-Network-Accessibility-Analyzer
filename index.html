@@ -14,7 +14,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark">BN</div>
-      <div><div class="brand-title">公交线网通达度分析</div><div class="brand-subtitle">Bus Network Accessibility Analyzer · Version 0.1.10</div></div>
+      <div><div class="brand-title">公交线网通达度分析</div><div class="brand-subtitle">Bus Network Accessibility Analyzer · Version 0.1.12</div></div>
     </div>
     <div class="top-actions">
       <input id="lineFiles" type="file" accept=".bll,.json,application/json" multiple hidden>
@@ -90,8 +90,9 @@
           <div class="form-check form-switch layer-switch mt-2"><input class="form-check-input" type="checkbox" id="enableStationInfo" checked><label class="form-check-label" for="enableStationInfo">启用点击站点查看线路信息</label></div>
           <div class="hint">点击地图站点后显示经过线路、方向、日班次和数据完整程度；关闭后不执行站点点击检索。</div>
           <div class="form-check form-switch layer-switch mt-2"><input class="form-check-input" type="checkbox" id="enableMapPointTools" checked><label class="form-check-label" for="enableMapPointTools">启用地图位置查询</label></div>
+          <div class="form-check form-switch layer-switch mt-2"><input class="form-check-input" type="checkbox" id="lowDensityOverlap"><label class="form-check-label" for="lowDensityOverlap">低密度重复计算</label></div>
+          <div class="hint">勾选后，在覆盖区域相交处按实际覆盖几何合并线路方向班次；同一线路同一方向只计一次，招手即停路段任意位置均参与统计。使用连续覆盖路径与屏幕像素级着色，不显示栅格。</div>
           <div class="hint">单击非站点位置查询 50 米内经过的线路方向；双击地图查询最近公交站及距离。关闭后停用这两项功能。</div>
-          <div class="form-check form-switch layer-switch mt-2"><input class="form-check-input" type="checkbox" id="lowDensityOverlap" ><label class="form-check-label" for="lowDensityOverlap">低密度重复计算</label></div>
           <div class="hint">低频、中频覆盖圆重叠时，按重叠区域内经过的线路方向合并班次，同一线路方向只计算一次；高频覆盖区仍保持最高优先级。</div>
         </div>
         <div class="mt-2">
@@ -138,7 +139,7 @@
       <div class="map-attribution">
         <div class="map-scale-note">站点覆盖圆为示意缓冲区；招手即停区间按连续线路缓冲区绘制。</div>
         <div class="app-credits">
-          <span>Version 0.1.10 · 本地处理线路数据 · 地图服务由高德地图提供</span>
+          <span>Version 0.1.12 · 本地处理线路数据 · 地图服务由高德地图提供</span>
           <span>Copyright @AceticAcid · <a href="https://space.bilibili.com/505100428" target="_blank" rel="noopener noreferrer">Bilibili</a></span>
         </div>
       </div>

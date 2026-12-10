@@ -42,6 +42,7 @@
   let mapLoadGeneration = 0;
   let canvasDpr = 1;
   const coverageMask = document.createElement('canvas');
+  const overlapColorCanvas = document.createElement('canvas');
 
   const routeCanvas = $('routeCanvas');
   const coverageCanvas = $('coverageCanvas');
@@ -297,7 +298,6 @@
     $('fitCoverageStations').disabled = !$('fitStations').checked;
     $('enableStationInfo').checked = config.stationInfoEnabled !== false;
     $('enableMapPointTools').checked = config.mapPointToolsEnabled !== false;
-    $('lowDensityOverlap').checked = config.lowDensityOverlap === true;
     if (config.radiusMeters) {
       currentRadius = Math.max(1, Math.min(10000, Number(config.radiusMeters) || 500));
       $('radiusInput').value = String(currentRadius);
@@ -307,6 +307,7 @@
     if (config.showLines !== undefined) $('showLines').checked = config.showLines !== false;
     if (config.showStations !== undefined) $('showStations').checked = config.showStations !== false;
     if (config.showDistrict !== undefined) $('showDistrict').checked = config.showDistrict !== false;
+    $('lowDensityOverlap').checked = config.lowDensityOverlap === true;
     activeHailEditor = null;
   }
 
@@ -317,11 +318,11 @@
       coverageFitEnabled: $('fitCoverageStations').checked && $('fitStations').checked,
       stationInfoEnabled: $('enableStationInfo').checked,
       mapPointToolsEnabled: $('enableMapPointTools').checked,
-      lowDensityOverlap: $('lowDensityOverlap').checked,
       showCoverage: $('showCoverage').checked,
       showLines: $('showLines').checked,
       showStations: $('showStations').checked,
-      showDistrict: $('showDistrict').checked
+      showDistrict: $('showDistrict').checked,
+      lowDensityOverlap: $('lowDensityOverlap').checked
     };
   }
 
@@ -646,6 +647,8 @@
     }
     coverageMask.width = Math.round(width * canvasDpr);
     coverageMask.height = Math.round(height * canvasDpr);
+    overlapColorCanvas.width = coverageMask.width;
+    overlapColorCanvas.height = coverageMask.height;
     const maskContext = coverageMask.getContext('2d');
     maskContext.setTransform(canvasDpr, 0, 0, canvasDpr, 0, 0);
     maskContext.clearRect(0, 0, width, height);
@@ -799,105 +802,155 @@
     }
     mctx.globalCompositeOperation = 'source-over';
     ctx.globalCompositeOperation = 'source-over';
-    drawLowDensityOverlap(ctx, coverageStations, width, height, $('lowDensityOverlap').checked);
+    // Optional low-density overlap calculation: aggregate each unique
+    // line-direction over its continuous coverage geometry at native canvas
+    // pixel resolution. No coarse cells, visible grid, or per-segment counting.
+    if ($('lowDensityOverlap').checked) {
+      drawLowDensityOverlap(ctx, coverageStations, width, height);
+    }
   }
 
-  function drawLowDensityOverlap(ctx, stations, width, height, includeStationOverlap) {
-    // Accumulate unique line-direction contributors for both station circles and
-    // hail-and-ride buffers. Hail segments are continuous coverage geometries;
-    // opposite directions therefore combine anywhere their buffers overlap.
-    const step = 3;
-    const cells = new Map();
-    const redCells = new Set();
-    const cellFor = (gx, gy) => {
-      const key = gx + ':' + gy;
-      let cell = cells.get(key);
-      if (!cell) {
-        cell = { x: gx * step, y: gy * step, geometryCount: 0, contributors: new Map() };
-        cells.set(key, cell);
+  function drawLowDensityOverlap(ctx, stations, width, height) {
+    const pixelWidth = coverageCanvas.width;
+    const pixelHeight = coverageCanvas.height;
+    const pixelCount = pixelWidth * pixelHeight;
+    if (!pixelCount) return;
+
+    const groups = new Map();
+    const groupKey = item => `${String(item.lineId)}:${String(item.direction)}`;
+    const getGroup = item => {
+      if (!item) return null;
+      const key = groupKey(item);
+      let group = groups.get(key);
+      if (!group) {
+        group = { item, stations: [], features: [], minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+        groups.set(key, group);
       }
-      return cell;
+      return group;
     };
-    const addContributor = (cell, item) => {
-      if (!item) return;
-      const key = String(item.lineId) + ':' + String(item.direction);
-      if (!cell.contributors.has(key)) cell.contributors.set(key, item);
+    const addBounds = (group, x, y, r) => {
+      group.minX = Math.min(group.minX, x - r);
+      group.minY = Math.min(group.minY, y - r);
+      group.maxX = Math.max(group.maxX, x + r);
+      group.maxY = Math.max(group.maxY, y + r);
     };
 
-    // Station-circle overlap is controlled by the optional low-density setting.
-    // Hail-and-ride overlap below is always evaluated because it is part of the
-    // base coverage model, not an optional station-overlap visualization.
-    if (includeStationOverlap) for (const station of stations) {
-      const p = pixel(station.lng, station.lat);
-      if (!p) continue;
-      const r = radiusPixels(station.lat);
-      const x0 = Math.max(0, Math.floor((p.x-r)/step)), x1 = Math.min(Math.ceil(width/step), Math.ceil((p.x+r)/step));
-      const y0 = Math.max(0, Math.floor((p.y-r)/step)), y1 = Math.min(Math.ceil(height/step), Math.ceil((p.y+r)/step));
-      for (let gy=y0; gy<=y1; gy++) for (let gx=x0; gx<=x1; gx++) {
-        const cx=(gx+0.5)*step, cy=(gy+0.5)*step;
-        if ((cx-p.x)*(cx-p.x)+(cy-p.y)*(cy-p.y)>r*r) continue;
-        if (station.class===3) { redCells.add(gx+':'+gy); continue; }
-        if (station.class>2) continue;
-        const cell=cellFor(gx,gy);
-        cell.geometryCount++;
-        for (const item of (station.contributors||[])) addContributor(cell,item);
+    for (const station of stations) {
+      for (const item of (station.contributors || [])) {
+        const group = getGroup(item);
+        if (!group) continue;
+        const p = pixel(station.lng, station.lat);
+        if (!p) continue;
+        const r = radiusPixels(station.lat);
+        group.stations.push({ x: p.x, y: p.y, r });
+        addBounds(group, p.x, p.y, r);
       }
     }
-
-    // Continuous hail-and-ride buffers. Rasterize each segment's capsule into
-    // the same cells so up/down directions and different lines are merged locally.
     for (const feature of (analysis.hailFeatures || [])) {
-      const points = feature.points || [];
+      const item = feature.contributor || {
+        lineId: feature.lineId, lineName: feature.lineName,
+        direction: feature.direction, known: feature.class !== 0,
+        value: feature.class === 3 ? 31 : feature.class === 2 ? 11 : feature.class === 1 ? 1 : 0
+      };
+      const group = getGroup(item);
+      if (!group || !feature.points || feature.points.length < 2) continue;
+      const points = [];
+      let maxR = 0;
+      for (const coord of feature.points) {
+        const p = pixel(coord[0], coord[1]);
+        if (!p) continue;
+        const r = radiusPixels(coord[1]);
+        points.push({ x: p.x, y: p.y, r });
+        maxR = Math.max(maxR, r);
+      }
       if (points.length < 2) continue;
-      const contributor = feature.contributor;
-      const isRed = feature.class === 3;
-      if (feature.class > 3) continue;
-      for (let i=1; i<points.length; i++) {
-        const a=pixel(points[i-1][0],points[i-1][1]);
-        const b=pixel(points[i][0],points[i][1]);
-        if (!a || !b) continue;
-        const r=Math.max(radiusPixels(points[i-1][1]),radiusPixels(points[i][1]));
-        const minX=Math.max(0,Math.floor((Math.min(a.x,b.x)-r)/step));
-        const maxX=Math.min(Math.ceil(width/step),Math.ceil((Math.max(a.x,b.x)+r)/step));
-        const minY=Math.max(0,Math.floor((Math.min(a.y,b.y)-r)/step));
-        const maxY=Math.min(Math.ceil(height/step),Math.ceil((Math.max(a.y,b.y)+r)/step));
-        const dx=b.x-a.x, dy=b.y-a.y, len2=dx*dx+dy*dy;
-        for (let gy=minY; gy<=maxY; gy++) for (let gx=minX; gx<=maxX; gx++) {
-          const cx=(gx+0.5)*step, cy=(gy+0.5)*step;
-          let t=len2 ? ((cx-a.x)*dx+(cy-a.y)*dy)/len2 : 0;
-          t=Math.max(0,Math.min(1,t));
-          const ex=cx-(a.x+t*dx), ey=cy-(a.y+t*dy);
-          if (ex*ex+ey*ey>r*r) continue;
-          const key=gx+':'+gy;
-          if (isRed) { redCells.add(key); continue; }
-          const cell=cellFor(gx,gy);
-          cell.geometryCount++;
-          addContributor(cell,contributor);
+      group.features.push({ points, width: maxR * 2 });
+      for (const p of points) addBounds(group, p.x, p.y, p.r);
+    }
+
+    const totals = new Uint32Array(pixelCount);
+    const counts = new Uint16Array(pixelCount);
+    const knownCounts = new Uint16Array(pixelCount);
+    const minAlpha = new Uint8Array(pixelCount);
+    minAlpha.fill(255);
+    const maskCtx = coverageMask.getContext('2d', { willReadFrequently: true });
+    maskCtx.setTransform(1, 0, 0, 1, 0, 0);
+    const dpr = canvasDpr;
+
+    for (const group of groups.values()) {
+      if (!Number.isFinite(group.minX)) continue;
+      const x0 = Math.max(0, Math.floor(group.minX * dpr));
+      const y0 = Math.max(0, Math.floor(group.minY * dpr));
+      const x1 = Math.min(pixelWidth, Math.ceil(group.maxX * dpr));
+      const y1 = Math.min(pixelHeight, Math.ceil(group.maxY * dpr));
+      const w = x1 - x0, h = y1 - y0;
+      if (w <= 0 || h <= 0) continue;
+      maskCtx.clearRect(x0, y0, w, h);
+      maskCtx.fillStyle = '#fff';
+      maskCtx.strokeStyle = '#fff';
+      maskCtx.lineCap = 'round';
+      maskCtx.lineJoin = 'round';
+      for (const circle of group.stations) {
+        maskCtx.beginPath();
+        maskCtx.arc(circle.x * dpr, circle.y * dpr, circle.r * dpr, 0, Math.PI * 2);
+        maskCtx.fill();
+      }
+      for (const feature of group.features) {
+        maskCtx.beginPath();
+        feature.points.forEach((p, i) => i ? maskCtx.lineTo(p.x * dpr, p.y * dpr) : maskCtx.moveTo(p.x * dpr, p.y * dpr));
+        maskCtx.lineWidth = feature.width * dpr;
+        maskCtx.stroke();
+      }
+      const data = maskCtx.getImageData(x0, y0, w, h).data;
+      const known = group.item.known === true;
+      const value = known ? Math.max(0, Number(group.item.value) || 0) : 0;
+      for (let yy = 0; yy < h; yy++) {
+        let src = yy * w * 4 + 3;
+        let dest = (y0 + yy) * pixelWidth + x0;
+        for (let xx = 0; xx < w; xx++, src += 4, dest++) {
+          const alpha = data[src];
+          if (alpha < 48) continue;
+          counts[dest]++;
+          if (known) { totals[dest] += value; knownCounts[dest]++; }
+          if (alpha < minAlpha[dest]) minAlpha[dest] = alpha;
         }
       }
     }
 
-    const overlaps=[];
-    for (const [key,cell] of cells) {
-      if (cell.geometryCount<2 || redCells.has(key) || cell.contributors.size<2) continue;
-      let total=0, known=0;
-      for (const item of cell.contributors.values()) if (item.known) { total+=Number(item.value)||0; known++; }
-      // Two directions each carrying 15 trips form the same 30-trip high
-      // bidirectional corridor represented by the red station-level result.
-      const cls=!known?0:(total>=30?3:total<=10?1:2);
-      overlaps.push({...cell,cls});
+    const colorCtx = overlapColorCanvas.getContext('2d');
+    const colorImage = colorCtx.createImageData(pixelWidth, pixelHeight);
+    const eraseImage = maskCtx.createImageData(pixelWidth, pixelHeight);
+    let hasOverlap = false;
+    for (let i = 0, j = 0; i < pixelCount; i++, j += 4) {
+      if (counts[i] < 2) continue;
+      const known = knownCounts[i] > 0;
+      const total = totals[i];
+      // Preserve the requested 15 + 15 = 30 bidirectional red overlap.
+      const cls = !known ? 0 : total >= 30 ? 3 : total <= 10 ? 1 : 2;
+      const hex = COLORS[cls];
+      const alpha = minAlpha[i];
+      const opacity = Math.round(alpha * OPACITY);
+      colorImage.data[j] = parseInt(hex.slice(1, 3), 16);
+      colorImage.data[j + 1] = parseInt(hex.slice(3, 5), 16);
+      colorImage.data[j + 2] = parseInt(hex.slice(5, 7), 16);
+      colorImage.data[j + 3] = opacity;
+      eraseImage.data[j] = eraseImage.data[j + 1] = eraseImage.data[j + 2] = 255;
+      eraseImage.data[j + 3] = alpha;
+      hasOverlap = true;
     }
-    if (!overlaps.length) return;
+    if (!hasOverlap) return;
+    colorCtx.putImageData(colorImage, 0, 0);
+    maskCtx.putImageData(eraseImage, 0, 0);
     ctx.save();
-    ctx.globalCompositeOperation='destination-out'; ctx.globalAlpha=1; ctx.fillStyle='#000';
-    for (const c of overlaps) ctx.fillRect(c.x,c.y,step+1,step+1);
-    ctx.globalCompositeOperation='source-over'; ctx.globalAlpha=OPACITY;
-    for (const cls of [0,1,2,3]) {
-      ctx.fillStyle=COLORS[cls];
-      for (const c of overlaps) if (c.cls===cls) ctx.fillRect(c.x,c.y,step+1,step+1);
-    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.drawImage(coverageMask, 0, 0, width, height);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(overlapColorCanvas, 0, 0, width, height);
     ctx.restore();
   }
+
+
 
   function drawPointLayer() {
     const ctx = pointCanvas.getContext('2d');
