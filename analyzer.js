@@ -12,7 +12,11 @@
   let AMapRef = null;
   let satelliteLayer = null;
   let isSatelliteMap = false;
+  let defaultMapLabelZIndex = null;
   let mapClickTimer = null;
+  let mapInteractionElement = null;
+  let mapNativeClickHandler = null;
+  let mapNativeDoubleClickHandler = null;
   let mapQueryActive = false;
   let mapQueryPoint = null;
   let queryPointMarker = null;
@@ -986,7 +990,10 @@
   }
 
   function showNearbyRouteInfo(lng,lat) {
-    if (!analysis) return;
+    if (!analysis) {
+      showToast('线路分析尚未就绪', '请先导入线路，并等待站点与线路空间分析完成。', true);
+      return;
+    }
     const found=new Map();
     for (const path of analysis.routePaths||[]) {
       let near=false;
@@ -1036,6 +1043,96 @@
       if (found && found.distance <= 20) { showStationInfo(found.station,found.distance); mapQueryActive=true; mapQueryPoint={lng,lat}; return; }
     }
     if ($('enableMapPointTools').checked) showNearbyRouteInfo(lng,lat);
+  }
+
+  // Capture interactions on the map wrapper rather than relying solely on
+  // AMap's synthetic click/dblclick events. This prevents the map's own
+  // double-click zoom handler from consuming the query gesture first.
+  function getMapCoordinatesFromPointer(event) {
+    if (!map || !AMapRef || typeof map.containerToLngLat !== 'function') return null;
+    const rect = $('map').getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    if (x < 0 || y < 0 || x > rect.width || y > rect.height) return null;
+    try {
+      const lnglat = map.containerToLngLat(new AMapRef.Pixel(x, y));
+      if (!lnglat) return null;
+      const lng = typeof lnglat.getLng === 'function' ? lnglat.getLng() : lnglat.lng;
+      const lat = typeof lnglat.getLat === 'function' ? lnglat.getLat() : lnglat.lat;
+      return Number.isFinite(Number(lng)) && Number.isFinite(Number(lat))
+        ? { lng: Number(lng), lat: Number(lat) } : null;
+    } catch (error) {
+      console.warn('[BNAA] 无法将地图点击位置转换为经纬度：', error);
+      return null;
+    }
+  }
+
+  function isMapUiInteraction(event) {
+    const target = event.target;
+    return !!(target && typeof target.closest === 'function' && target.closest(
+      '#stationInfoSection, .map-attribution, #mapHint, #mapStatus, #mapLoading'
+    ));
+  }
+
+  function attachMapPointHandlers() {
+    const host = $('map').parentElement; // .map-area, above AMap's own DOM listeners
+    if (!host) return;
+    detachMapPointHandlers();
+
+    mapInteractionElement = host;
+    mapNativeClickHandler = event => {
+      if (event.button !== 0 || isMapUiInteraction(event)) return;
+      if (!$('enableStationInfo').checked && !$('enableMapPointTools').checked) return;
+
+      // The second click of a double-click has detail === 2. Cancel the
+      // pending single-click action; the dblclick handler below owns it.
+      if (event.detail > 1) {
+        if (mapClickTimer) { clearTimeout(mapClickTimer); mapClickTimer = null; }
+        return;
+      }
+      const position = getMapCoordinatesFromPointer(event);
+      if (!position) return;
+      if (mapClickTimer) clearTimeout(mapClickTimer);
+      mapClickTimer = window.setTimeout(() => {
+        mapClickTimer = null;
+        handleMapSingleClick(position.lng, position.lat);
+      }, 280);
+    };
+
+    mapNativeDoubleClickHandler = event => {
+      if (isMapUiInteraction(event) || !$('enableMapPointTools').checked) return;
+      if (mapClickTimer) { clearTimeout(mapClickTimer); mapClickTimer = null; }
+      // Stop AMap's native double-click zoom before it reaches its handlers.
+      event.preventDefault();
+      event.stopPropagation();
+      if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation();
+      const position = getMapCoordinatesFromPointer(event);
+      if (position) showNearestStationQuery(position.lng, position.lat);
+    };
+
+    host.addEventListener('click', mapNativeClickHandler, true);
+    host.addEventListener('dblclick', mapNativeDoubleClickHandler, true);
+  }
+
+  function detachMapPointHandlers() {
+    if (mapInteractionElement && mapNativeClickHandler) {
+      mapInteractionElement.removeEventListener('click', mapNativeClickHandler, true);
+    }
+    if (mapInteractionElement && mapNativeDoubleClickHandler) {
+      mapInteractionElement.removeEventListener('dblclick', mapNativeDoubleClickHandler, true);
+    }
+    mapInteractionElement = null;
+    mapNativeClickHandler = null;
+    mapNativeDoubleClickHandler = null;
+    if (mapClickTimer) { clearTimeout(mapClickTimer); mapClickTimer = null; }
+  }
+
+  function updateMapPointInteractionMode() {
+    if (map && typeof map.setStatus === 'function') {
+      // While map-position tools are active, double-click belongs to the
+      // nearest-station query and must not zoom the map.
+      map.setStatus({ doubleClickZoom: !$('enableMapPointTools').checked });
+    }
   }
 
   function showStationInfo(station, distance) {
@@ -1287,6 +1384,7 @@
           throw new Error('高德 JSAPI 加载结果不完整，未返回 AMap.Map。');
         }
         AMapRef = AMap;
+        detachMapPointHandlers();
         if (map) { try { map.destroy(); } catch (_) {} map = null; }
 
         const mapElement = $('map');
@@ -1295,11 +1393,10 @@
           throw new Error('地图容器尺寸异常（宽或高小于 10 像素）。请检查页面缩放或窗口布局后重试。');
         }
 
-        // Keep the AMap standard base map in place. Like the original BLD,
-        // satellite mode adds the Satellite imagery layer over that same map,
-        // preserving the existing road network and building/place labels.
+        // Keep one Satellite layer instance for the lifetime of this map.
+        // Reusing it avoids stale tile layers after repeated add/remove cycles.
         satelliteLayer = typeof AMap.TileLayer?.Satellite === 'function'
-          ? new AMap.TileLayer.Satellite()
+          ? new AMap.TileLayer.Satellite({ zIndex: 4, opacity: 1 })
           : null;
         const mapOptions = {
           viewMode: '2D',
@@ -1308,13 +1405,15 @@
           resizeEnable: true,
           rotateEnable: false,
           pitchEnable: false,
-          doubleClickZoom: false,
+          doubleClickZoom: !$('enableMapPointTools').checked,
           features: ['bg', 'road', 'point'],
           mapStyle: 'amap://styles/normal'
         };
         map = new AMap.Map('map', mapOptions);
+        defaultMapLabelZIndex = typeof map.getLabelzIndex === 'function' ? map.getLabelzIndex() : null;
         isSatelliteMap = false;
-        if (typeof map.setStatus === 'function') map.setStatus({ doubleClickZoom: !$('enableMapPointTools').checked });
+        updateMapPointInteractionMode();
+        attachMapPointHandlers();
         const canSwitchBaseMap = Boolean(satelliteLayer);
         $('mapLayerSwitch').disabled = !canSwitchBaseMap;
         $('mapLayerSwitch').textContent = canSwitchBaseMap ? '切换卫星底图' : '卫星底图不可用';
@@ -1346,16 +1445,6 @@
         map.on('moveend', scheduleRender);
         map.on('zoomchange', scheduleRender);
         map.on('resize', resizeCanvases);
-        map.on('click', event => {
-          if (mapClickTimer) clearTimeout(mapClickTimer);
-          const lng=event.lnglat.getLng(), lat=event.lnglat.getLat();
-          mapClickTimer=window.setTimeout(()=>{ mapClickTimer=null; handleMapSingleClick(lng,lat); },230);
-        });
-        map.on('dblclick', event => {
-          if (mapClickTimer) { clearTimeout(mapClickTimer); mapClickTimer=null; }
-          if (!$('enableMapPointTools').checked) return;
-          showNearestStationQuery(event.lnglat.getLng(),event.lnglat.getLat());
-        });
         setTimeout(() => {
           if (generation === mapLoadGeneration && map) resizeCanvases();
         }, 800);
@@ -1364,6 +1453,7 @@
         if (generation !== mapLoadGeneration) return;
         const detail = describeAmapError(error);
         console.error('[BNAA] 高德地图加载失败：', error);
+        detachMapPointHandlers();
         if (map) { try { map.destroy(); } catch (_) {} map = null; }
         AMapRef = null;
         $('mapHint').hidden = false;
@@ -1473,7 +1563,10 @@
       }
       requestAggregate();
     });
-    $('enableMapPointTools').addEventListener('change', () => { if (!$('enableMapPointTools').checked) clearMapQuery(); if (map && typeof map.setStatus === 'function') map.setStatus({ doubleClickZoom: !$('enableMapPointTools').checked }); });
+    $('enableMapPointTools').addEventListener('change', () => {
+      if (!$('enableMapPointTools').checked) clearMapQuery();
+      updateMapPointInteractionMode();
+    });
     $('enableStationInfo').addEventListener('change', () => {
       if (!$('enableStationInfo').checked) {
         $('stationInfoSection').hidden = true;
@@ -1506,22 +1599,36 @@
     if (!map || !AMapRef || !satelliteLayer) return;
     try {
       if (isSatelliteMap) {
-        map.remove(satelliteLayer);
-        if (typeof satelliteLayer.destroy === 'function') satelliteLayer.destroy();
-        satelliteLayer = new AMapRef.TileLayer.Satellite();
+        // Detach the only satellite instance, then restore the normal road map.
+        if (typeof satelliteLayer.setMap === 'function') satelliteLayer.setMap(null);
+        else map.remove(satelliteLayer);
+        map.setFeatures(['bg', 'road', 'point']);
+        if (typeof map.setLabelzIndex === 'function' && defaultMapLabelZIndex !== null && defaultMapLabelZIndex !== undefined && Number.isFinite(Number(defaultMapLabelZIndex))) {
+          map.setLabelzIndex(Number(defaultMapLabelZIndex));
+        }
         isSatelliteMap = false;
         $('mapLayerSwitch').textContent = '切换卫星底图';
         $('baseMapCurrentLabel').textContent = '当前：公交地图';
       } else {
-        // BLD implementation: add Satellite over the existing AMap road/label map.
-        map.add(satelliteLayer);
+        // Satellite imagery with place/POI labels only: hide the road feature
+        // instead of adding the RoadNet layer (which also draws road lines).
+        // Raise native basemap labels above the satellite tile layer so POI /
+        // place names remain visible on the first switch.
+        map.setFeatures(['bg', 'point']);
+        if (typeof satelliteLayer.setMap === 'function') satelliteLayer.setMap(map);
+        else map.add(satelliteLayer);
+        if (typeof map.setLabelzIndex === 'function') map.setLabelzIndex(120);
         isSatelliteMap = true;
         $('mapLayerSwitch').textContent = '切换公交地图';
-        $('baseMapCurrentLabel').textContent = '当前：卫星影像 + 路网及建筑名称';
+        $('baseMapCurrentLabel').textContent = '当前：卫星影像 + 地名（不显示道路）';
       }
       $('mapLayerSwitch').setAttribute('aria-pressed', String(isSatelliteMap));
+      // Ask the renderer to refresh after changing both the base-map features
+      // and tile layer in the same UI action.
+      if (typeof map.getSize === 'function' && typeof map.resize === 'function') map.resize();
     } catch (error) {
       showToast('底图切换失败', String(error && error.message || error), true);
+      console.error('[BNAA] 底图切换异常：', error);
     }
   }
 
