@@ -14,7 +14,7 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark">BN</div>
-      <div><div class="brand-title">公交线网通达度分析</div><div class="brand-subtitle">Bus Network Accessibility Analyzer · Version 0.1.7</div></div>
+      <div><div class="brand-title">公交线网通达度分析</div><div class="brand-subtitle">Bus Network Accessibility Analyzer · Version 0.1.8</div></div>
     </div>
     <div class="top-actions">
       <input id="lineFiles" type="file" accept=".bll,.json,application/json" multiple hidden>
@@ -22,13 +22,8 @@
       <button class="btn btn-primary" id="importLinesBtn">导入线路</button>
       <button class="btn btn-outline-light" id="openProjectBtn">打开工程</button>
       <button class="btn btn-success" id="exportProjectBtn" title="导出包含线路班次、招手即停及分析设置的完整工程">导出工程</button>
-      <div class="dropdown">
-        <button class="btn btn-outline-light dropdown-toggle" data-bs-toggle="dropdown">其他格式</button>
-        <div class="dropdown-menu dropdown-menu-end">
-          <button class="dropdown-item" id="exportCompatibleNetworkBtn">导出兼容线网 JSON（保留分析配置）</button>
-          <button class="dropdown-item" id="exportGeojsonBtn">导出站点 GeoJSON</button>
-        </div>
-      </div>
+      <button class="btn btn-outline-light" id="exportCompatibleNetworkBtn" title="导出兼容线网 JSON（保留分析配置）">兼容 JSON</button>
+      <button class="btn btn-outline-light" id="exportGeojsonBtn" title="导出站点 GeoJSON">站点 GeoJSON</button>
       <button class="btn btn-outline-light" id="mapSettingsBtn" title="地图 API 设置" onclick="window.BNAAOpenMapSettings && window.BNAAOpenMapSettings()">⚙</button>
     </div>
   </header>
@@ -70,7 +65,7 @@
       </section>
 
       <section class="panel-section">
-        <div class="section-heading"><span>底图样式</span><span class="subtle">标准地图 / 纯卫星影像</span></div>
+        <div class="section-heading"><span>底图样式</span><span class="subtle">公交地图 / 卫星影像 + 路网标注</span></div>
         <div class="base-map-control">
           <div class="base-map-description">
             <strong>高德地图</strong>
@@ -94,6 +89,10 @@
           <div class="hint">默认不拟合站点。勾选后，仅合并站名相同且距离不超过设定值的站点；默认 100 米。关闭时即使坐标相同，也分别计算覆盖，但点击站点可合并显示同坐标处的线路信息。途经点仍自动简化。</div>
           <div class="form-check form-switch layer-switch mt-2"><input class="form-check-input" type="checkbox" id="enableStationInfo" checked><label class="form-check-label" for="enableStationInfo">启用点击站点查看线路信息</label></div>
           <div class="hint">点击地图站点后显示经过线路、方向、日班次和数据完整程度；关闭后不执行站点点击检索。</div>
+          <div class="form-check form-switch layer-switch mt-2"><input class="form-check-input" type="checkbox" id="enableMapPointTools" checked><label class="form-check-label" for="enableMapPointTools">启用地图位置查询</label></div>
+          <div class="hint">单击非站点位置查询 50 米内经过的线路方向；双击地图查询最近公交站及距离。关闭后停用这两项功能。</div>
+          <div class="form-check form-switch layer-switch mt-2"><input class="form-check-input" type="checkbox" id="lowDensityOverlap" ><label class="form-check-label" for="lowDensityOverlap">低密度重复计算</label></div>
+          <div class="hint">低频、中频覆盖圆重叠时，按重叠区域内经过的线路方向合并班次，同一线路方向只计算一次；高频覆盖区仍保持最高优先级。</div>
         </div>
         <div class="mt-2">
           <label class="form-label compact-label" for="serviceTypeFilter">线路类别筛选</label>
@@ -139,7 +138,7 @@
       <div class="map-attribution">
         <div class="map-scale-note">站点覆盖圆为示意缓冲区；招手即停区间按连续线路缓冲区绘制。</div>
         <div class="app-credits">
-          <span>Version 0.1.7 · 本地处理线路数据 · 地图服务由高德地图提供</span>
+          <span>Version 0.1.8 · 本地处理线路数据 · 地图服务由高德地图提供</span>
           <span>Copyright @AceticAcid · <a href="https://space.bilibili.com/505100428" target="_blank" rel="noopener noreferrer">Bilibili</a></span>
         </div>
       </div>

@@ -30,3 +30,9 @@ body.map-settings-open{overflow:hidden}
 .map-layer-switch:disabled{opacity:.6}
 .station-info-section{left:12px;right:auto;bottom:12px;z-index:480;width:min(350px,calc(100% - 24px));max-height:min(38vh,340px)}
 @media(max-width:900px){.base-map-control{padding:8px}.station-info-section{left:8px;right:auto;bottom:8px;width:min(350px,calc(100% - 16px));max-height:min(34vh,280px)}.line-list-actions{gap:5px}}
+
+/* BNAA 0.1.8: transient query panels must sit above map attribution and controls. */
+.station-info-section{z-index:900!important;left:12px;right:auto;bottom:12px;max-height:min(48vh,440px);}
+.map-attribution{z-index:610!important;pointer-events:none;top:12px;bottom:auto;}
+.map-status,.map-loading,.map-hint{z-index:700;}
+@media(max-width:900px){.station-info-section{left:8px;right:8px;bottom:8px;width:auto;max-height:min(42vh,340px);}}

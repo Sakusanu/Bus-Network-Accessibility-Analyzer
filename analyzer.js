@@ -10,10 +10,14 @@
   let analysis = null;
   let map = null;
   let AMapRef = null;
-  let satelliteBaseLayer = null;
-  let satelliteRoadLayer = null;
-  let defaultMapLayer = null;
+  let satelliteLayer = null;
   let isSatelliteMap = false;
+  let mapClickTimer = null;
+  let mapQueryActive = false;
+  let mapQueryPoint = null;
+  let queryPointMarker = null;
+  let nearestStationMarker = null;
+  let nearestStationLine = null;
   let worker = null;
   let requestCounter = 0;
   let pendingAggregate = null;
@@ -128,7 +132,7 @@
     if (!worker) return;
     const requestId = ++requestCounter;
     pendingAggregate = requestId;
-    const serializable = lines.map(line => ({
+    const serializable = lines.filter(line => line.showLine !== false).map(line => ({
       id: line.id,
       lineFile: line.lineFile,
       serviceType: String(line.serviceType || '常规公交').trim(),
@@ -226,6 +230,11 @@
   function addLine(line) {
     const fingerprint = lineFingerprint(line);
     if (lineFingerprints.has(fingerprint)) return false;
+    if (lines.some(existing => existing.id === line.id)) {
+      const base = String(line.id || 'line'); let suffix = 2;
+      while (lines.some(existing => existing.id === base + '-import' + suffix)) suffix++;
+      line.id = base + '-import' + suffix;
+    }
     lineFingerprints.add(fingerprint);
     lines.push(line);
     return true;
@@ -240,9 +249,9 @@
         const parsed = safeParse(await file.text());
         if (parsed && parsed.format === 'BNAA') {
           if (files.length > 1) throw new Error('完整分析工程请单独使用“打开工程”导入。');
-          restoreProject(parsed);
-          $('projectName').textContent = file.name.replace(/\.[^.]+$/, '');
-          showToast('工程已载入', `已载入 ${lines.length} 条线路。`);
+          const result = restoreProject(parsed);
+          $('projectName').textContent = '合并工程 · ' + file.name.replace(/\.[^.]+$/, '');
+          showToast('工程已合并', `新增 ${result.added} 条线路，跳过重复线路 ${result.skipped} 条；原有线路已保留。`);
           return;
         }
         if (parsed.bnaaSettings) restoreBnaaSettings(parsed.bnaaSettings);
@@ -267,9 +276,9 @@
     try {
       const parsed = safeParse(await file.text());
       if (parsed.format !== 'BNAA' || !Array.isArray(parsed.lines)) throw new Error('这不是 BNAA 分析工程文件。');
-      restoreProject(parsed);
-      $('projectName').textContent = file.name.replace(/\.[^.]+$/, '');
-      showToast('工程已打开', `已载入 ${lines.length} 条线路。`);
+      const result = restoreProject(parsed);
+      $('projectName').textContent = '合并工程 · ' + file.name.replace(/\.[^.]+$/, '');
+      showToast('工程已合并', `新增 ${result.added} 条线路，跳过重复线路 ${result.skipped} 条；原有线路及当前分析设置均已保留。`);
     } catch (error) {
       showToast('工程打开失败', String(error.message || error), true);
     }
@@ -283,6 +292,8 @@
     $('fitCoverageStations').checked = config.stationFitEnabled === true && config.coverageFitEnabled === true;
     $('fitCoverageStations').disabled = !$('fitStations').checked;
     $('enableStationInfo').checked = config.stationInfoEnabled !== false;
+    $('enableMapPointTools').checked = config.mapPointToolsEnabled !== false;
+    $('lowDensityOverlap').checked = config.lowDensityOverlap === true;
     if (config.radiusMeters) {
       currentRadius = Math.max(1, Math.min(10000, Number(config.radiusMeters) || 500));
       $('radiusInput').value = String(currentRadius);
@@ -301,6 +312,8 @@
       stationFitDistanceMeters: Number($('stationFitDistance').value) || 100,
       coverageFitEnabled: $('fitCoverageStations').checked && $('fitStations').checked,
       stationInfoEnabled: $('enableStationInfo').checked,
+      mapPointToolsEnabled: $('enableMapPointTools').checked,
+      lowDensityOverlap: $('lowDensityOverlap').checked,
       showCoverage: $('showCoverage').checked,
       showLines: $('showLines').checked,
       showStations: $('showStations').checked,
@@ -309,30 +322,18 @@
   }
 
   function restoreProject(project) {
-    lines = [];
-    lineFingerprints = new Set();
-    hasAutoFittedNetwork = false;
-    activeHailEditor = null;
+    // Opening a BNAA project is an additive import: existing map content and
+    // current analysis settings are retained. Fingerprints prevent duplicates.
+    let added = 0, skipped = 0;
     for (const saved of project.lines || []) {
       try {
         const line = normalizeLine(saved.lineFile || saved, saved);
-        addLine(line);
-      } catch (_) {}
+        if (addLine(line)) added++; else skipped++;
+      } catch (error) { console.warn('[BNAA] 跳过无效线路：', error); }
     }
-    currentRadius = Number(project.analysis && project.analysis.radiusMeters) || 500;
-    $('radiusInput').value = currentRadius;
-    if (project.analysis && project.analysis.gridSize) $('gridSizeInput').value = String(project.analysis.gridSize);
-    restoreBnaaSettings(project.analysis || project.bnaaSettings || {});
-    if (project.district && Array.isArray(project.district.rings)) {
-      district = { name: project.district.name || '已保存的行政区域', rings: project.district.rings };
-      drawRestoredDistrict();
-    } else {
-      district = null;
-      clearDistrictPolygons();
-      $('districtNameLabel').textContent = '未选择区域';
-      $('districtStats').innerHTML = '<div class="empty-note">选择行政区域后计算覆盖面积。</div>';
-    }
+    activeHailEditor = null;
     recalculate();
+    return { added, skipped };
   }
 
   function exportProject() {
@@ -559,7 +560,7 @@
         if (worker) requestAggregate();
       } else if (field === 'showLine') {
         line.showLine = event.target.checked;
-        drawAll();
+        recalculate();
       } else if (field === 'editorDirection') {
         line.editorDirection = event.target.value;
         const route = line.lineFile.route[event.target.value] || [];
@@ -794,6 +795,52 @@
     }
     mctx.globalCompositeOperation = 'source-over';
     ctx.globalCompositeOperation = 'source-over';
+    if ($('lowDensityOverlap').checked) drawLowDensityOverlap(ctx, coverageStations, width, height);
+  }
+
+  function drawLowDensityOverlap(ctx, stations, width, height) {
+    // Rasterize only intersecting low/medium-density station circles. Each pixel
+    // accumulates unique line-direction contributors, not raw station totals.
+    const step = 3;
+    const cells = new Map();
+    const redCells = new Set();
+    for (const station of stations) {
+      const p = pixel(station.lng, station.lat);
+      if (!p) continue;
+      const r = radiusPixels(station.lat);
+      const x0 = Math.max(0, Math.floor((p.x-r)/step)), x1 = Math.min(Math.ceil(width/step), Math.ceil((p.x+r)/step));
+      const y0 = Math.max(0, Math.floor((p.y-r)/step)), y1 = Math.min(Math.ceil(height/step), Math.ceil((p.y+r)/step));
+      for (let gy=y0; gy<=y1; gy++) for (let gx=x0; gx<=x1; gx++) {
+        const cx=(gx+0.5)*step, cy=(gy+0.5)*step;
+        if ((cx-p.x)*(cx-p.x)+(cy-p.y)*(cy-p.y)>r*r) continue;
+        const key=gx+':'+gy;
+        if (station.class===3) { redCells.add(key); continue; }
+        if (station.class>2) continue;
+        let cell=cells.get(key);
+        if (!cell) { cell={x:gx*step,y:gy*step,count:0,contributors:new Map()}; cells.set(key,cell); }
+        cell.count++;
+        for (const item of (station.contributors||[])) cell.contributors.set(item.lineId+':'+item.direction,item);
+      }
+    }
+    const overlaps=[];
+    for (const [key,cell] of cells) {
+      if (cell.count<2 || redCells.has(key)) continue;
+      let total=0, known=0;
+      for (const item of cell.contributors.values()) if (item.known) { total+=Number(item.value)||0; known++; }
+      const cls=!known?0:(total<=10?1:total<=30?2:3);
+      overlaps.push({...cell,cls});
+    }
+    if (!overlaps.length) return;
+    ctx.save();
+    // Remove the original low/medium colors within overlap cells before repainting.
+    ctx.globalCompositeOperation='destination-out'; ctx.globalAlpha=1; ctx.fillStyle='#000';
+    for (const c of overlaps) ctx.fillRect(c.x,c.y,step+0.5,step+0.5);
+    ctx.globalCompositeOperation='source-over'; ctx.globalAlpha=OPACITY;
+    for (const cls of [0,1,2,3]) {
+      ctx.fillStyle=COLORS[cls];
+      for (const c of overlaps) if (c.cls===cls) ctx.fillRect(c.x,c.y,step+0.5,step+0.5);
+    }
+    ctx.restore();
   }
 
   function drawPointLayer() {
@@ -917,6 +964,78 @@
       if (middle) map.setCenter(middle);
       console.warn('[BNAA] 无法自动定位当前线路：', error);
     }
+  }
+
+  function clearMapQuery() {
+    mapQueryActive = false; mapQueryPoint = null;
+    if (queryPointMarker) queryPointMarker.setMap(null);
+    if (nearestStationMarker) nearestStationMarker.setMap(null);
+    if (nearestStationLine) nearestStationLine.setMap(null);
+    queryPointMarker = nearestStationMarker = nearestStationLine = null;
+    if (selectedStationMarker) selectedStationMarker.setMap(null);
+    selectedStationMarker = null; selectedStationId = null;
+    $('stationInfoSection').hidden = true;
+  }
+
+  function distancePointToSegmentMeters(point, a, b) {
+    const lat0=point.lat*Math.PI/180, sx=111320*Math.cos(lat0), sy=110540;
+    const px=point.lng*sx, py=point.lat*sy, ax=a[0]*sx, ay=a[1]*sy, bx=b[0]*sx, by=b[1]*sy;
+    const dx=bx-ax, dy=by-ay, den=dx*dx+dy*dy;
+    const t=den?Math.max(0,Math.min(1,((px-ax)*dx+(py-ay)*dy)/den)):0;
+    return Math.hypot(px-(ax+t*dx),py-(ay+t*dy));
+  }
+
+  function showNearbyRouteInfo(lng,lat) {
+    if (!analysis) return;
+    const found=new Map();
+    for (const path of analysis.routePaths||[]) {
+      let near=false;
+      for (let i=1;i<path.points.length;i++) {
+        if (distancePointToSegmentMeters({lng,lat},path.points[i-1],path.points[i])<=50) { near=true; break; }
+      }
+      if (!near) continue;
+      const line=lines.find(x=>x.id===path.lineId); if (!line) continue;
+      const direction=path.direction==='上行'?'up':'down';
+      const key=path.lineId+':'+direction;
+      if (found.has(key)) continue;
+      const raw=direction==='up'?line.upTrips:line.downTrips;
+      const known=String(raw||'').trim()!=='';
+      found.set(key,{lineName:path.lineName,direction:path.direction,serviceType:line.serviceType,raw,known});
+    }
+    const items=Array.from(found.values());
+    $('stationInfoSection').hidden=false;
+    $('stationInfo').innerHTML=`<div class="station-title">点击位置附近 50 米的线路</div><div class="station-meta">${items.length} 个线路方向 · 按线路方向去重</div><div class="station-lines">${items.length?items.map(x=>`<div><b>${escapeHtml(x.lineName)}</b> · ${x.direction}<br><span class="text-muted">${escapeHtml(x.serviceType)} · ${x.known?escapeHtml(x.raw)+' 班/日':'班次未知'}</span></div>`).join(''):'附近 50 米内未发现已导入的公交线路。'}</div>`;
+    mapQueryActive=true; mapQueryPoint={lng,lat};
+  }
+
+  function showNearestStationQuery(lng,lat) {
+    if (!analysis || !analysis.stations.length) return showToast('暂无站点', '请先导入线路数据。', true);
+    let best=null, bestDistance=Infinity;
+    for (const station of analysis.stations) {
+      const d=distancePointToSegmentMeters({lng,lat},[station.lng,station.lat],[station.lng,station.lat]);
+      if (d<bestDistance) {bestDistance=d;best=station;}
+    }
+    clearMapQuery();
+    if (!best) return;
+    queryPointMarker=new AMapRef.Marker({position:[lng,lat],zIndex:1200,title:'双击位置',content:'<div style="width:12px;height:12px;border:2px solid #fff;background:#222;border-radius:50%;box-shadow:0 1px 5px #0008"></div>',offset:new AMapRef.Pixel(-6,-6)});
+    nearestStationMarker=new AMapRef.Marker({position:[best.lng,best.lat],zIndex:1201,title:best.name,content:'<div style="width:14px;height:14px;border:3px solid #fff;background:#e04f46;border-radius:50%;box-shadow:0 1px 5px #0008"></div>',offset:new AMapRef.Pixel(-7,-7)});
+    nearestStationLine=new AMapRef.Polyline({path:[[lng,lat],[best.lng,best.lat]],strokeColor:'#e04f46',strokeWeight:2,strokeStyle:'dashed',zIndex:1200});
+    queryPointMarker.setMap(map); nearestStationMarker.setMap(map); nearestStationLine.setMap(map);
+    const info=analysis.stationFitEnabled?best:(analysis.infoGroups&&analysis.infoGroups[best.infoGroupKey])||best;
+    const contributors=(info.contributors||best.contributors||[]).map(x=>`<div><b>${escapeHtml(x.lineName)}</b> · ${escapeHtml(x.direction)}<br><span class="text-muted">${escapeHtml(x.serviceType)} · ${x.known?escapeHtml(x.display)+' 班/日':'班次未知'}</span></div>`).join('');
+    $('stationInfoSection').hidden=false;
+    $('stationInfo').innerHTML=`<div class="station-title">最近公交站：${escapeHtml(best.name)}</div><div class="station-meta">直线距离约 ${Math.round(bestDistance)} 米</div><div class="station-meta">黑色标记为点击位置，红色标记为最近站点，虚线为两点连线。</div><div class="station-lines">${contributors||'暂无线路方向信息。'}</div>`;
+    mapQueryActive=true; mapQueryPoint={lng,lat};
+  }
+
+  function handleMapSingleClick(lng,lat) {
+    if (!$('enableStationInfo').checked && !$('enableMapPointTools').checked) return;
+    if (mapQueryActive) { clearMapQuery(); return; }
+    if ($('enableStationInfo').checked) {
+      const found=nearestStation(lng,lat);
+      if (found && found.distance <= 20) { showStationInfo(found.station,found.distance); mapQueryActive=true; mapQueryPoint={lng,lat}; return; }
+    }
+    if ($('enableMapPointTools').checked) showNearbyRouteInfo(lng,lat);
   }
 
   function showStationInfo(station, distance) {
@@ -1176,19 +1295,11 @@
           throw new Error('地图容器尺寸异常（宽或高小于 10 像素）。请检查页面缩放或窗口布局后重试。');
         }
 
-        // Use the official AMap standard layer, matching the 0.1.4 default map.
-        // Do not construct a generic TileLayer(): it is not the standard base layer.
-        // Satellite mode uses the official combination:
-        //   TileLayer.Satellite (bottom) + TileLayer.RoadNet (top, opacity 0.70).
-        // RoadNet only needs to be created once; it is applied through setLayers().
-        defaultMapLayer = typeof AMap.createDefaultLayer === 'function'
-          ? AMap.createDefaultLayer({ visible: true, opacity: 1 })
-          : null;
-        satelliteBaseLayer = typeof AMap.TileLayer?.Satellite === 'function'
-          ? new AMap.TileLayer.Satellite({ visible: true, opacity: 1 })
-          : null;
-        satelliteRoadLayer = typeof AMap.TileLayer?.RoadNet === 'function'
-          ? new AMap.TileLayer.RoadNet({ visible: true, opacity: 0.70 })
+        // Keep the AMap standard base map in place. Like the original BLD,
+        // satellite mode adds the Satellite imagery layer over that same map,
+        // preserving the existing road network and building/place labels.
+        satelliteLayer = typeof AMap.TileLayer?.Satellite === 'function'
+          ? new AMap.TileLayer.Satellite()
           : null;
         const mapOptions = {
           viewMode: '2D',
@@ -1197,16 +1308,14 @@
           resizeEnable: true,
           rotateEnable: false,
           pitchEnable: false,
-          doubleClickZoom: true,
+          doubleClickZoom: false,
           features: ['bg', 'road', 'point'],
           mapStyle: 'amap://styles/normal'
         };
-        // When createDefaultLayer is available, specify exactly one standard
-        // layer so the same layer can be restored after leaving satellite mode.
-        if (defaultMapLayer) mapOptions.layers = [defaultMapLayer];
         map = new AMap.Map('map', mapOptions);
         isSatelliteMap = false;
-        const canSwitchBaseMap = Boolean(defaultMapLayer && satelliteBaseLayer);
+        if (typeof map.setStatus === 'function') map.setStatus({ doubleClickZoom: !$('enableMapPointTools').checked });
+        const canSwitchBaseMap = Boolean(satelliteLayer);
         $('mapLayerSwitch').disabled = !canSwitchBaseMap;
         $('mapLayerSwitch').textContent = canSwitchBaseMap ? '切换卫星底图' : '卫星底图不可用';
         $('baseMapCurrentLabel').textContent = canSwitchBaseMap
@@ -1238,9 +1347,14 @@
         map.on('zoomchange', scheduleRender);
         map.on('resize', resizeCanvases);
         map.on('click', event => {
-          if (!$('enableStationInfo').checked) return;
-          const found = nearestStation(event.lnglat.getLng(), event.lnglat.getLat());
-          if (found) showStationInfo(found.station, found.distance);
+          if (mapClickTimer) clearTimeout(mapClickTimer);
+          const lng=event.lnglat.getLng(), lat=event.lnglat.getLat();
+          mapClickTimer=window.setTimeout(()=>{ mapClickTimer=null; handleMapSingleClick(lng,lat); },230);
+        });
+        map.on('dblclick', event => {
+          if (mapClickTimer) { clearTimeout(mapClickTimer); mapClickTimer=null; }
+          if (!$('enableMapPointTools').checked) return;
+          showNearestStationQuery(event.lnglat.getLng(),event.lnglat.getLat());
         });
         setTimeout(() => {
           if (generation === mapLoadGeneration && map) resizeCanvases();
@@ -1343,6 +1457,7 @@
     $('showCoverage').addEventListener('change', drawAll);
     $('showLines').addEventListener('change', drawAll);
     $('showStations').addEventListener('change', drawAll);
+    $('lowDensityOverlap').addEventListener('change', drawAll);
     $('fitStations').addEventListener('change', () => {
       $('stationFitDistance').disabled = !$('fitStations').checked;
       $('fitCoverageStations').disabled = !$('fitStations').checked;
@@ -1358,6 +1473,7 @@
       }
       requestAggregate();
     });
+    $('enableMapPointTools').addEventListener('change', () => { if (!$('enableMapPointTools').checked) clearMapQuery(); if (map && typeof map.setStatus === 'function') map.setStatus({ doubleClickZoom: !$('enableMapPointTools').checked }); });
     $('enableStationInfo').addEventListener('change', () => {
       if (!$('enableStationInfo').checked) {
         $('stationInfoSection').hidden = true;
@@ -1371,7 +1487,7 @@
     });
     $('serviceTypeFilter').addEventListener('change', event => { serviceFilter = event.target.value; requestAggregate(); });
     $('searchDistrictBtn').addEventListener('click', searchDistrict);
-    $('districtInput').addEventListener('focus', () => { $('stationInfoSection').hidden = true; });
+    $('districtInput').addEventListener('focus', () => { clearMapQuery(); });
     $('districtInput').addEventListener('keydown', event => { if (event.key === 'Enter') searchDistrict(); });
     $('gridSizeInput').addEventListener('change', scheduleCoverageAnalysis);
     $('mapLayerSwitch').addEventListener('click', toggleBaseMap);
@@ -1379,9 +1495,7 @@
     $('prevLinePage').addEventListener('click', () => { linePage--; renderLineList(); });
     $('nextLinePage').addEventListener('click', () => { linePage++; renderLineList(); });
     $('closeStationInfo').addEventListener('click', () => {
-      $('stationInfoSection').hidden = true;
-      if (selectedStationMarker) selectedStationMarker.setMap(null);
-      selectedStationMarker = null; selectedStationId = null;
+      clearMapQuery();
     });
     window.addEventListener('resize', resizeCanvases);
     setupLineListEvents();
@@ -1389,33 +1503,21 @@
 
 
   function toggleBaseMap() {
-    if (!map || !AMapRef || !defaultMapLayer || !satelliteBaseLayer) return;
+    if (!map || !AMapRef || !satelliteLayer) return;
     try {
       if (isSatelliteMap) {
-        // Restore the exact AMap standard base layer used by the initial view.
-        // setLayers() replaces the previous layer stack; no map.add() calls needed.
-        map.setLayers([defaultMapLayer]);
-        map.setMapStyle('amap://styles/normal');
+        map.remove(satelliteLayer);
+        if (typeof satelliteLayer.destroy === 'function') satelliteLayer.destroy();
+        satelliteLayer = new AMapRef.TileLayer.Satellite();
         isSatelliteMap = false;
         $('mapLayerSwitch').textContent = '切换卫星底图';
         $('baseMapCurrentLabel').textContent = '当前：公交地图';
       } else {
-        // Official satellite combination: imagery on the bottom, RoadNet on top.
-        // The RoadNet layer is created once (here as a fallback if the JSAPI
-        // variant only exposes it lazily) and reused on every subsequent switch.
-        if (!satelliteRoadLayer && typeof AMapRef.TileLayer?.RoadNet === 'function') {
-          satelliteRoadLayer = new AMapRef.TileLayer.RoadNet({ visible: true, opacity: 0.70 });
-        }
-        // Pass both layers in a single setLayers() call so the layer stack is
-        // replaced rather than appended; this avoids duplicated road layers.
-        map.setLayers(satelliteRoadLayer
-          ? [satelliteBaseLayer, satelliteRoadLayer]
-          : [satelliteBaseLayer]);
+        // BLD implementation: add Satellite over the existing AMap road/label map.
+        map.add(satelliteLayer);
         isSatelliteMap = true;
         $('mapLayerSwitch').textContent = '切换公交地图';
-        $('baseMapCurrentLabel').textContent = satelliteRoadLayer
-          ? '当前：卫星底图（影像 + 路网标注）'
-          : '当前：卫星底图（当前 JSAPI 不支持路网叠加）';
+        $('baseMapCurrentLabel').textContent = '当前：卫星影像 + 路网及建筑名称';
       }
       $('mapLayerSwitch').setAttribute('aria-pressed', String(isSatelliteMap));
     } catch (error) {
