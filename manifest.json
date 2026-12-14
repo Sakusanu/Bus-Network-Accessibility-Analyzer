@@ -1,0 +1,18 @@
+{
+  "name": "公交线网通达度分析工具",
+  "short_name": "BNAA",
+  "description": "公交线网空间覆盖与服务强度分析工具",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f6f9",
+  "theme_color": "#13243a",
+  "icons": [
+    {
+      "src": "assets/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
