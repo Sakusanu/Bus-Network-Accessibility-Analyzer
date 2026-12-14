@@ -692,10 +692,10 @@
     drawDistrictHighlightLayer();
   }
 
-  // Darken the map outside the searched administrative area. This is a visual
-  // focus layer only: it does not alter any station/coverage geometry or statistics.
-  // The mask is rendered as one continuous path on a dedicated canvas, not as tiles
-  // or a screen-space grid. The selected area is cut out of the dark overlay.
+  // Darken only the area outside the searched administrative boundary.
+  // Use an even-odd clipping path (viewport minus all district rings) instead
+  // of painting the whole map and erasing the interior. A narrow erase stroke
+  // removes antialiased edge residue so the selected area itself stays clear.
   function drawDistrictHighlightLayer() {
     if (!districtHighlightCanvas) return;
     const ctx = districtHighlightCanvas.getContext('2d');
@@ -716,25 +716,44 @@
     }
     if (!projectedRings.length) return;
 
+    // Build the outside-only mask: the viewport is the outer contour and each
+    // administrative boundary is a hole. Even-odd clipping handles multiple
+    // disconnected district rings without depending on their winding order.
     ctx.save();
-    // Outside the searched area: moderate darkening so the basemap remains legible.
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    for (const points of projectedRings) {
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+      ctx.closePath();
+    }
+    ctx.clip('evenodd');
     ctx.fillStyle = 'rgba(12, 20, 31, 0.36)';
     ctx.fillRect(0, 0, width, height);
+    ctx.restore();
 
-    // Remove the dark mask from each returned boundary ring. AMap DistrictSearch
-    // supplies separate rings for multi-part districts (e.g. islands).
+    // Remove any antialiased dark fringe at the boundary. This affects only
+    // the mask canvas, not the map or coverage layer beneath it.
+    ctx.save();
     ctx.globalCompositeOperation = 'destination-out';
+    ctx.strokeStyle = 'rgba(0,0,0,1)';
+    ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     for (const points of projectedRings) {
       ctx.beginPath();
       ctx.moveTo(points[0].x, points[0].y);
       for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
       ctx.closePath();
-      ctx.fill();
+      ctx.stroke();
     }
+    ctx.restore();
 
-    
+    // Boundary strokes only: the selected area's interior receives no tint.
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.strokeStyle = 'rgba(255,255,255,0.96)';
@@ -1413,10 +1432,10 @@
     districtPolygons = district.rings.map(ring => new AMapRef.Polygon({
       path: ring,
       strokeColor: '#426e9b', strokeWeight: 1.6, strokeOpacity: 0.85,
-      fillColor: '#6d9dc4', fillOpacity: 0.025, zIndex: 90
+      fillColor: '#6d9dc4', fillOpacity: 0, zIndex: 90
     }));
     map.add(districtPolygons);
-$('districtNameLabel').textContent = district.name;
+    $('districtNameLabel').textContent = district.name;
     drawAll();
     scheduleCoverageAnalysis();
   }
