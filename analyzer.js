@@ -734,17 +734,7 @@
       ctx.fill();
     }
 
-    // A restrained cool tint and a double-stroke boundary make the selected area
-    // stand out without hiding the bus coverage colors underneath it.
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = 'rgba(78, 155, 220, 0.045)';
-    for (const points of projectedRings) {
-      ctx.beginPath();
-      ctx.moveTo(points[0].x, points[0].y);
-      for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
-      ctx.closePath();
-      ctx.fill();
-    }
+    
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.strokeStyle = 'rgba(255,255,255,0.96)';
