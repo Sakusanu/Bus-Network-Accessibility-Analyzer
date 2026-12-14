@@ -307,7 +307,6 @@
     if (config.showCoverage !== undefined) $('showCoverage').checked = config.showCoverage !== false;
     if (config.showLines !== undefined) $('showLines').checked = config.showLines !== false;
     if (config.showStations !== undefined) $('showStations').checked = config.showStations !== false;
-    if (config.showDistrict !== undefined) $('showDistrict').checked = config.showDistrict !== false;
     $('lowDensityOverlap').checked = config.lowDensityOverlap === true;
     activeHailEditor = null;
   }
@@ -322,7 +321,6 @@
       showCoverage: $('showCoverage').checked,
       showLines: $('showLines').checked,
       showStations: $('showStations').checked,
-      showDistrict: $('showDistrict').checked,
       lowDensityOverlap: $('lowDensityOverlap').checked
     };
   }
@@ -705,7 +703,7 @@
     const height = districtHighlightCanvas.height / canvasDpr;
     ctx.setTransform(canvasDpr, 0, 0, canvasDpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
-    if (!district || !$('showDistrict').checked || !map) return;
+    if (!district || !map) return;
 
     const projectedRings = [];
     for (const ring of district.rings || []) {
@@ -1428,8 +1426,7 @@
       fillColor: '#6d9dc4', fillOpacity: 0.025, zIndex: 90
     }));
     map.add(districtPolygons);
-    if (!$('showDistrict').checked) districtPolygons.forEach(p => p.hide());
-    $('districtNameLabel').textContent = district.name;
+$('districtNameLabel').textContent = district.name;
     drawAll();
     scheduleCoverageAnalysis();
   }
@@ -1767,10 +1764,6 @@
         selectedStationMarker = null;
         selectedStationId = null;
       }
-    });
-    $('showDistrict').addEventListener('change', () => {
-      districtPolygons.forEach(polygon => $('showDistrict').checked ? polygon.show() : polygon.hide());
-      drawAll();
     });
     $('serviceTypeFilter').addEventListener('change', event => { serviceFilter = event.target.value; requestAggregate(); });
     $('searchDistrictBtn').addEventListener('click', searchDistrict);

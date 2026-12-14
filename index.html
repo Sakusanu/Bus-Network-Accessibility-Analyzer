@@ -80,7 +80,6 @@
         <div class="form-check form-switch layer-switch"><input class="form-check-input" type="checkbox" id="showCoverage" checked><label class="form-check-label" for="showCoverage">公交覆盖范围</label></div>
         <div class="form-check form-switch layer-switch"><input class="form-check-input" type="checkbox" id="showLines" checked><label class="form-check-label" for="showLines">线路走向（简化显示）</label></div>
         <div class="form-check form-switch layer-switch"><input class="form-check-input" type="checkbox" id="showStations" checked><label class="form-check-label" for="showStations">站点位置标记</label></div>
-        <div class="form-check form-switch layer-switch"><input class="form-check-input" type="checkbox" id="showDistrict" checked><label class="form-check-label" for="showDistrict">行政区划边界</label></div>
         <div class="fit-settings mt-3">
           <div class="form-check form-switch layer-switch"><input class="form-check-input" type="checkbox" id="fitStations"><label class="form-check-label" for="fitStations">拟合相近站点</label></div>
           <div class="fit-distance-row"><label for="stationFitDistance">站点拟合距离</label><div class="input-group input-group-sm"><input id="stationFitDistance" class="form-control" type="number" min="1" max="5000" step="10" value="100" disabled><span class="input-group-text">米</span></div></div>
@@ -107,7 +106,7 @@
           <input class="form-control form-control-sm" id="districtInput" placeholder="输入区县或城市名称，例如：邢台市襄都区">
           <button class="btn btn-sm btn-outline-primary" id="searchDistrictBtn">查询</button>
         </div>
-        <div class="hint mt-1">查询后突出显示所选区域，周边地图适度压暗；关闭“行政区划边界”可暂时取消聚焦效果。</div>
+        <div class="hint mt-1">查询后自动突出显示所选区域，区域外地图适度压暗。</div>
         <div class="district-stats" id="districtStats"><div class="empty-note">选择行政区域后计算覆盖面积。</div></div>
         <div class="precision-row">
           <label for="gridSizeInput">统计网格</label>
